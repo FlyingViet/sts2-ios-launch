@@ -40,27 +40,25 @@ static void set_window(id self, SEL, id window) {
 	objc_setAssociatedObject(self, window_key, window, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+static BOOL responds(id obj, const char *sel);
+static id effective_geometry(id scene);
+
+static CGRect scene_bounds(id scene) {
+	id geometry = effective_geometry(scene);
+	id source = responds(geometry, "coordinateSpace") ? geometry : scene;
+	return ((CGRect(*)(id, SEL))objc_msgSend)(send(source, "coordinateSpace"), sel_registerName("bounds"));
+}
+
 static void fit_window(id window, id scene) {
-	id space = send(scene, "coordinateSpace");
-	CGRect bounds = ((CGRect(*)(id, SEL))objc_msgSend)(space, sel_registerName("bounds"));
+	CGRect bounds = scene_bounds(scene);
 	CGRect frame = ((CGRect(*)(id, SEL))objc_msgSend)(window, sel_registerName("frame"));
-	if (!CGRectEqualToRect(frame, bounds)) {
+	if (!CGRectIsEmpty(bounds) && !CGRectEqualToRect(frame, bounds)) {
 		((void (*)(id, SEL, CGRect))objc_msgSend)(window, sel_registerName("setFrame:"), bounds);
 	}
 }
 
-// Landscape only. Info.plist allows only landscape, which keeps the game landscape on iPhones and in every pose of the
-// iPhone Duo Simulator (iOS 27.1 and 27.2). A real iPhone Duo (iOS 27.2) still turns it upright, in the background
-// (folded and held upright in another app) and in front while folding or opening it: like an iPad, the Duo can ignore
-// an app's orientation list. So on the Duo (a phone with a hinge, UIHingeInteraction) the game also uses iOS 26's
-// orientation lock, prefersInterfaceOrientationLocked, added to Godot's view controller:
-// - while the game is landscape it's locked, so holding the phone upright can't turn it;
-// - folded, turning the phone to the other landscape side unlocks it until iOS has turned the game round. This only
-//   follows the phone's own turn notification, once it has held for 0.4 s on the same screen: open, and for a moment
-//   after folding or opening, the phone's reported orientation doesn't match the screen's, so open it stays locked;
-// - whenever the game is upright anyway (folding can still start the outer screen upright), it unlocks, so turning the
-//   phone sideways turns it back, and asks iOS to turn it to landscape (iOS 16's geometry request).
-// Each change is recorded in a short list that PortPerf.cs prints to godot.log as "[PORT] orientation".
+// The Duo's inner display follows UIKit. Only the closed phone uses the explicit
+// landscape lock and delayed landscape-side flip. Layout always follows scene bounds.
 static id root_controller = nil;
 static bool orientation_locked = false;
 static long last_orientation = -1;
@@ -116,7 +114,7 @@ static long device_orientation() {
 }
 
 static CGSize scene_size(id scene) {
-	return scene == nil ? CGSizeZero : ((CGRect(*)(id, SEL))objc_msgSend)(send(scene, "coordinateSpace"), sel_registerName("bounds")).size;
+	return scene == nil ? CGSizeZero : scene_bounds(scene).size;
 }
 
 static void update_status() {
@@ -210,12 +208,22 @@ static void request_landscape(id scene) {
 	update_status();
 }
 
-static void keep_landscape(id scene, const char *when, bool may_flip) {
+static void update_orientation(id scene, const char *when, bool may_flip) {
 	if (scene == nil) {
 		return;
 	}
 	long orientation = interface_orientation(scene);
 	bool was_locked = orientation_locked;
+	// Wait for the first hinge update before forcing any geometry on Duo.
+	// A nil hinge can also occur while switching displays.
+	if (hinge_status != 1 && (saw_hinge || objc_getClass("UIHingeInteraction") != nil)) {
+		set_locked(scene, false);
+		if (orientation != last_orientation || was_locked) {
+			orientation_event(scene, "%s %s, following system", when, orientation_name(orientation));
+		}
+		last_orientation = orientation;
+		return;
+	}
 	if (orientation == 3 || orientation == 4) {
 		const char *state = "no lock needed";
 		if (saw_hinge) {
@@ -263,7 +271,7 @@ static void watch_hinge(id delegate, id window) {
 			hinge_status = status;
 			id scene = scene_of(hinge_delegate);
 			orientation_event(scene, "hinge: %s", hinge_name());
-			keep_landscape(scene, "hinge moved:", false);
+			update_orientation(scene, "hinge moved:", false);
 		}
 	};
 	id interaction = ((id(*)(id, SEL, void (^)(id, id)))objc_msgSend)(send((id)interaction_class, "alloc"), sel_registerName("initWithUpdateHandler:"), changed);
@@ -283,7 +291,7 @@ static void confirm_turn(void *context) {
 		return;
 	}
 	bool settled = device_orientation() == turn_device && CGSizeEqualToSize(scene_size(scene), turn_size);
-	keep_landscape(scene, "phone turned:", settled);
+	update_orientation(scene, "phone turned:", settled);
 }
 
 static void device_orientation_changed(id self, SEL, id) {
@@ -309,15 +317,28 @@ static void will_connect(id self, SEL, id scene, id, id) {
 	((void (*)(id, SEL, id, SEL, id, id))objc_msgSend)(send((id)objc_getClass("NSNotificationCenter"), "defaultCenter"),
 			sel_registerName("addObserver:selector:name:object:"), self, sel_registerName("portDeviceOrientationChanged:"),
 			(id)CFSTR("UIDeviceOrientationDidChangeNotification"), nil);
-	keep_landscape(scene, "launched:", false);
+	update_orientation(scene, "launched:", false);
 }
 
-static void did_update_coordinate_space(id self, SEL, id scene, id, long, id) {
+static void did_update_geometry(id self, SEL, id scene, id previous) {
+	// A lock change alone also triggers this callback. Do not immediately
+	// relock the outer screen while UIKit is flipping to the opposite side.
+	if (previous != nil) {
+		CGRect before = ((CGRect(*)(id, SEL))objc_msgSend)(send(previous, "coordinateSpace"), sel_registerName("bounds"));
+		long old_orientation = ((long (*)(id, SEL))objc_msgSend)(previous, sel_registerName("interfaceOrientation"));
+		if (CGRectEqualToRect(before, scene_bounds(scene)) && old_orientation == interface_orientation(scene)) {
+			return;
+		}
+	}
 	id window = get_window(self, nullptr);
 	if (window != nil) {
 		fit_window(window, scene);
 	}
-	keep_landscape(scene, "resized:", false);
+	update_orientation(scene, "resized:", false);
+}
+
+static void did_update_coordinate_space(id self, SEL cmd, id scene, id, long, id) {
+	did_update_geometry(self, cmd, scene, nil);
 }
 
 // Scene lifecycle -> the app delegate methods Godot implements.
@@ -333,7 +354,7 @@ static void did_become_active(id, SEL, id) { forward("applicationDidBecomeActive
 static void will_resign_active(id, SEL, id) { forward("applicationWillResignActive:"); }
 static void did_enter_background(id, SEL, id) { forward("applicationDidEnterBackground:"); }
 static void will_enter_foreground(id, SEL, id scene) {
-	keep_landscape(scene, "back in front:", false);
+	update_orientation(scene, "back in front:", false);
 	forward("applicationWillEnterForeground:");
 }
 
@@ -350,8 +371,12 @@ __attribute__((constructor)) static void register_scene_delegate() {
 	class_addMethod(cls, sel_registerName("window"), (IMP)get_window, "@@:");
 	class_addMethod(cls, sel_registerName("setWindow:"), (IMP)set_window, "v@:@");
 	class_addMethod(cls, sel_registerName("scene:willConnectToSession:options:"), (IMP)will_connect, "v@:@@@");
-	class_addMethod(cls, sel_registerName("windowScene:didUpdateCoordinateSpace:interfaceOrientation:traitCollection:"),
-			(IMP)did_update_coordinate_space, "v@:@@q@");
+	if (class_getInstanceMethod((Class)objc_getClass("UIWindowSceneGeometry"), sel_registerName("coordinateSpace"))) {
+		class_addMethod(cls, sel_registerName("windowScene:didUpdateEffectiveGeometry:"), (IMP)did_update_geometry, "v@:@@");
+	} else {
+		class_addMethod(cls, sel_registerName("windowScene:didUpdateCoordinateSpace:interfaceOrientation:traitCollection:"),
+				(IMP)did_update_coordinate_space, "v@:@@q@");
+	}
 	class_addMethod(cls, sel_registerName("sceneDidBecomeActive:"), (IMP)did_become_active, "v@:@");
 	class_addMethod(cls, sel_registerName("sceneWillResignActive:"), (IMP)will_resign_active, "v@:@");
 	class_addMethod(cls, sel_registerName("sceneDidEnterBackground:"), (IMP)did_enter_background, "v@:@");

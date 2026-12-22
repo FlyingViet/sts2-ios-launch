@@ -334,7 +334,7 @@ fi
 # iOS app with FMOD and Spine (its engine library is swapped for the one built above). The game's code and data are
 # swapped in afterwards.
 X="$WORK/xcode"
-FP="$(fingerprint "$ROOT/src/godot" "$ROOT/src/ios" "$WORK/icon.png" "$EXPORT_TEAM $BUNDLE_ID $SHORT_VERSION plist-bgaudio-scene-wifiaware" "$TOOLS_ID")"
+FP="$(fingerprint "$ROOT/src/godot" "$ROOT/src/ios" "$WORK/icon.png" "$EXPORT_TEAM $BUNDLE_ID $SHORT_VERSION plist-bgaudio-scene-wifiaware-resize27" "$TOOLS_ID")"
 if ! up_to_date export "$FP" || [[ ! -d "$X/sts2.xcodeproj" ]]; then
 	step "Exporting the Godot iOS project"
 	P="$WORK/proj"; rm -rf "$P" && mkdir -p "$P/addons"
@@ -349,6 +349,8 @@ if ! up_to_date export "$FP" || [[ ! -d "$X/sts2.xcodeproj" ]]; then
 	(cd "$P" && run godot-export "$GODOT" --headless --path . --export-release iOS "$X/sts2.ipa")
 	[[ -d "$X/sts2.xcodeproj" ]] || die "Godot export produced no Xcode project (see $(show "$LOGS/godot-export.log"))"
 	sed -i '' 's/"Apple Distribution"/"Apple Development"/g' "$X/sts2.xcodeproj/project.pbxproj"
+	# Opt out of Godot's full-screen compatibility scaling on iOS 27 (Apple TN3192).
+	/usr/libexec/PlistBuddy -c "Add :UIRequiresFullScreenIgnoredStartingWithVersion string 27" "$X/sts2/sts2-Info.plist"
 	/usr/libexec/PlistBuddy -c "Add :godot_cmdline array" -c "Add :godot_cmdline:0 string --force-steam=off" \
 		-c "Add :godot_cmdline:1 string --log-file" -c "Add :godot_cmdline:2 string user://godot.log" \
 		-c "Add :NSLocalNetworkUsageDescription string Slay the Spire 2 uses your local network to host and join multiplayer games." \
