@@ -199,6 +199,9 @@ echo "Bundle ID: $BUNDLE_ID"
 # ---------------------------------------------------------------------------------------------------- tools
 export PATH="$TOOLS/dotnet:$PATH" DOTNET_ROOT="$TOOLS/dotnet" NUGET_PACKAGES="$TOOLS/nuget" DOTNET_CLI_HOME="$TOOLS/dotnet-home" \
 	DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
+# Started outside a terminal (no TERM), Godot reloads PATH from the login shell's startup files, where another .NET
+# (e.g. Homebrew's .NET 10) can come before the one above and break the export. This tells it that's already done.
+export __GODOT_SHELL_ENV_SET=1
 GODOT="$TOOLS/godot/Godot_mono.app/Contents/MacOS/Godot"
 GDRE="$TOOLS/gdre/Godot RE Tools.app/Contents/MacOS/Godot RE Tools"
 
@@ -348,6 +351,8 @@ if ! up_to_date export "$FP" || [[ ! -d "$X/sts2.xcodeproj" ]]; then
 	rm -rf "$X" && mkdir -p "$X"
 	(cd "$P" && run godot-export "$GODOT" --headless --path . --export-release iOS "$X/sts2.ipa")
 	[[ -d "$X/sts2.xcodeproj" ]] || die "Godot export produced no Xcode project (see $(show "$LOGS/godot-export.log"))"
+	# Godot only warns when its C# build fails.
+	[[ -d "$X/sts2/dylibs/ExportRelease/sts2_aot.xcframework" ]] || die "Godot's C# build failed (see $(show "$LOGS/godot-export.log"))"
 	sed -i '' 's/"Apple Distribution"/"Apple Development"/g' "$X/sts2.xcodeproj/project.pbxproj"
 	# Opt out of Godot's full-screen compatibility scaling on iOS 27 (Apple TN3192).
 	/usr/libexec/PlistBuddy -c "Add :UIRequiresFullScreenIgnoredStartingWithVersion string 27" "$X/sts2/sts2-Info.plist"
