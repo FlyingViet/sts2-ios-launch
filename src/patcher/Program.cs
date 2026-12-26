@@ -377,7 +377,8 @@ else if (asm.Name.Name == "sts2")
 		il.Emit(OpCodes.Ret);
 		var sites = new List<(MethodDefinition Method, Instruction Four)>();
 		var siteNames = new List<string>();
-		foreach (var t in module.GetTypes().Where(t => !t.FullName.Contains("NMultiplayerTest")))
+		// Not the developers' own test code (NMultiplayerTest; AutoSlay's multiplayer scenarios, v0.115.0).
+		foreach (var t in module.GetTypes().Where(t => !t.FullName.Contains("NMultiplayerTest") && !t.FullName.Contains(".AutoSlay.")))
 			foreach (var m in t.Methods.Where(m => m.HasBody))
 			{
 				var list = m.Body.Instructions;
